@@ -17,6 +17,40 @@ import time
 
 _state_home = os.environ.get('XDG_STATE_HOME', '')
 STATE = (Path(_state_home) if os.path.isabs(_state_home) else Path.home() / '.local/state') / 'ram-pulse'
+
+# The files the panel and its readers watch (snapshot.json, history.json and net's
+# usage.json) are replaced every few seconds. On a copy-on-write filesystem each
+# replace is a new inode and directory entries in several trees, so on btrfs these
+# alone cost tens of GB of SSD writes a day. They are rebuilt from live readings
+# and the SQLite history within seconds, so they live in $XDG_RUNTIME_DIR (a tmpfs)
+# as <collector>.<name>; the history database stays in STATE. The files sit
+# directly in the runtime dir, not a folder of their own: a reader that starts
+# before the first write can then still see the file appear (Quickshell's FileView
+# watches a missing file's folder only if that folder exists).
+def _live_dir():
+    runtime = os.environ.get('XDG_RUNTIME_DIR', '')
+    if runtime.startswith('/') and os.path.isdir(runtime):
+        return Path(runtime)
+    return None
+
+
+LIVE = _live_dir()
+LIVE_FILES = ('snapshot.json', 'history.json', 'usage.json')
+
+
+def live_path(name):
+    return LIVE / (STATE.name + '.' + name) if LIVE else STATE / name
+
+
+def retire_state_copies():
+    """Remove the copies older releases kept in STATE, so no reader finds a stale one."""
+    if LIVE:
+        for name in LIVE_FILES + ('snapshot.tmp',):
+            try:
+                (STATE / name).unlink()
+            except FileNotFoundError:
+                pass
+
 ENV_KEYS = {'HERDR_ENV', 'HERDR_SOCKET_PATH', 'HERDR_WORKSPACE_ID', 'HERDR_TAB_ID', 'HERDR_PANE_ID', 'TMUX', 'TMUX_PANE', 'BOOMUX_SHELL_ID'}
 
 def read(path):
@@ -467,9 +501,9 @@ def history(db, seconds, now=None):
 def atomic(name, value):
     # A fixed .tmp name inherits whatever mode a previous interrupted write
     # left on it; mkstemp always creates a fresh owner-only file.
-    path = STATE / name
+    path = live_path(name)
     payload = json.dumps(value, separators=(',', ':'), ensure_ascii=True, allow_nan=False)
-    fd, filename = tempfile.mkstemp(prefix='.' + name + '.', suffix='.tmp', dir=STATE)
+    fd, filename = tempfile.mkstemp(prefix='.' + path.name + '.', suffix='.tmp', dir=path.parent)
     tmp = Path(filename)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
@@ -553,6 +587,7 @@ def daemon():
                         last_history = start
                         try:
                             if db is None:
+                                retire_state_copies()
                                 db = db_open()
                             record(db, m)
                             atomic('history.json', {str(s): history(db, s, m['ts']) for s in HISTORY_RANGES})

@@ -13,6 +13,40 @@ import subprocess
 import time
 
 STATE = Path(os.environ.get('XDG_STATE_HOME') or str(Path.home() / '.local/state')) / 'cpu-pulse'
+
+# The files the panel and its readers watch (snapshot.json, history.json and net's
+# usage.json) are replaced every few seconds. On a copy-on-write filesystem each
+# replace is a new inode and directory entries in several trees, so on btrfs these
+# alone cost tens of GB of SSD writes a day. They are rebuilt from live readings
+# and the SQLite history within seconds, so they live in $XDG_RUNTIME_DIR (a tmpfs)
+# as <collector>.<name>; the history database stays in STATE. The files sit
+# directly in the runtime dir, not a folder of their own: a reader that starts
+# before the first write can then still see the file appear (Quickshell's FileView
+# watches a missing file's folder only if that folder exists).
+def _live_dir():
+    runtime = os.environ.get('XDG_RUNTIME_DIR', '')
+    if runtime.startswith('/') and os.path.isdir(runtime):
+        return Path(runtime)
+    return None
+
+
+LIVE = _live_dir()
+LIVE_FILES = ('snapshot.json', 'history.json', 'usage.json')
+
+
+def live_path(name):
+    return LIVE / (STATE.name + '.' + name) if LIVE else STATE / name
+
+
+def retire_state_copies():
+    """Remove the copies older releases kept in STATE, so no reader finds a stale one."""
+    if LIVE:
+        for name in LIVE_FILES + ('snapshot.tmp',):
+            try:
+                (STATE / name).unlink()
+            except FileNotFoundError:
+                pass
+
 ENV_KEYS = {'HERDR_ENV', 'HERDR_SOCKET_PATH', 'HERDR_WORKSPACE_ID', 'HERDR_TAB_ID', 'HERDR_PANE_ID', 'TMUX', 'TMUX_PANE', 'BOOMUX_SHELL_ID'}
 # The profile names supported by power-profiles-daemon, for reads and writes.
 PROFILES = ('power-saver', 'balanced', 'performance')
@@ -432,8 +466,8 @@ def history(db, seconds, now=None):
     return {'seconds': seconds, 'bucket': bucket, 'now': now, 'points': rows, 'count': sum(r[5] for r in rows), 'peak': max((r[2] for r in rows), default=0)}
 
 def atomic(name, value):
-    path = STATE / name
-    tmp = path.with_suffix('.tmp')
+    path = live_path(name)
+    tmp = path.with_name('.' + path.name + '.tmp')
     tmp.write_text(json.dumps(value, separators=(',', ':'), ensure_ascii=True))
     tmp.replace(path)
 
@@ -465,6 +499,7 @@ def daemon():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
+        retire_state_copies()
         db = db_open()
         previous = None
         ticks = None

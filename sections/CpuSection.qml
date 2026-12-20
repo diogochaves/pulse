@@ -52,6 +52,10 @@ Item {
     implicitHeight: dashboard ? dashboard.implicitHeight : 0
 
     readonly property string stateDir: (Quickshell.env('XDG_STATE_HOME') || Quickshell.env('HOME')+'/.local/state')+'/cpu-pulse'
+    // The live files are in $XDG_RUNTIME_DIR (see live_path in the collector); the
+    // history database and want-processes stay in stateDir.
+    readonly property string liveDir: Quickshell.env('XDG_RUNTIME_DIR') || ''
+    function livePath(name) { return root.liveDir.charAt(0) === '/' ? root.liveDir + '/cpu-pulse.' + name : root.stateDir + '/' + name }
     readonly property string helper: decodeURIComponent(String(Qt.resolvedUrl('../collectors/cpu_pulse.py')).replace(/^file:\/\//,''))
     property var cpu: ({})
     property string version: ''
@@ -111,12 +115,12 @@ Item {
     }
     onOpenedChanged: if(opened) { snapshotFile.reload(); historyFile.reload() }
     FileView {
-        id:snapshotFile; path:root.stateDir+'/snapshot.json'; watchChanges:true; printErrors:false
+        id:snapshotFile; path:root.livePath('snapshot.json'); watchChanges:true; printErrors:false
         onFileChanged:reload()
         onLoaded:{try{var m=JSON.parse(text());if(m.warm)root.cpu=m}catch(e){}}
     }
     FileView {
-        id:historyFile; path:root.stateDir+'/history.json'; watchChanges:true; printErrors:false
+        id:historyFile; path:root.livePath('history.json'); watchChanges:true; printErrors:false
         onFileChanged:reload()
         onLoaded:{try{root.histories=JSON.parse(text())}catch(e){}}
     }

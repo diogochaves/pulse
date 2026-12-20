@@ -52,6 +52,10 @@ Item {
     implicitHeight: dashboard ? dashboard.implicitHeight : 0
 
     readonly property string stateDir: Model.stateDir(Quickshell.env('HOME'), Quickshell.env('XDG_STATE_HOME'))
+    // The live files are in $XDG_RUNTIME_DIR (see live_path in the collector); the
+    // history database and want-processes stay in stateDir.
+    readonly property string liveDir: Quickshell.env('XDG_RUNTIME_DIR') || ''
+    function livePath(name) { return root.liveDir.charAt(0) === '/' ? root.liveDir + '/disk-pulse.' + name : root.stateDir + '/' + name }
     // Theme surface. Every colour the panel paints derives from the active
     // Omarchy theme: the popup roles for chrome, and the theme's own red,
     // yellow and green for the headroom ramp. Card fills and strokes are the
@@ -232,12 +236,12 @@ Item {
     }
     onOpenedChanged: if(opened) { snapshotFile.reload(); historyFile.reload() }
     FileView {
-        id:snapshotFile; path:root.stateDir+'/snapshot.json'; watchChanges:true; printErrors:false
+        id:snapshotFile; path:root.livePath('snapshot.json'); watchChanges:true; printErrors:false
         onFileChanged:reload()
         onLoaded:{try{var m=JSON.parse(text());if(m.ts>0)root.disk=m}catch(e){}}
     }
     FileView {
-        id:historyFile; path:root.stateDir+'/history.json'; watchChanges:true; printErrors:false
+        id:historyFile; path:root.livePath('history.json'); watchChanges:true; printErrors:false
         onFileChanged:reload()
         onLoaded:{try{root.histories=JSON.parse(text())}catch(e){}}
     }

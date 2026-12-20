@@ -416,10 +416,29 @@ def prepare_state(strict=True):
         os.close(directory)
     return unsafe
 
+# Pruning a week-old row on every sample rewrites index pages each time; once an
+# hour keeps the same week, give or take an hour, for a tenth of the writes.
+PRUNE_EVERY = 3600
+_last_prune = 0.0
+
+
+def prune_due(ts):
+    global _last_prune
+    if ts - _last_prune < PRUNE_EVERY:
+        return False
+    _last_prune = ts
+    return True
+
 def db_open():
     db = sqlite3.connect(STATE / 'history.sqlite3', timeout=1)
     try:
         db.execute('PRAGMA journal_mode=WAL')
+        # Sorting for the GROUP BY of history() spills to a temporary file by default,
+        # on the same disk: several MB for every history.json, every 15 s. Keep it
+        # in memory, and let WAL sync at checkpoints only (losing the last samples
+        # to a power cut is fine for telemetry).
+        db.execute('PRAGMA temp_store=MEMORY')
+        db.execute('PRAGMA synchronous=NORMAL')
         db.execute('CREATE TABLE IF NOT EXISTS samples (ts REAL PRIMARY KEY, used REAL, swap REAL, psi REAL, total INTEGER, boot TEXT)')
         return db
     except BaseException:
@@ -434,7 +453,8 @@ def record(db, m):
     if boot:
         _BOOT_ID = boot
     db.execute('INSERT OR REPLACE INTO samples (ts,used,swap,psi,total,boot) VALUES (?,?,?,?,?,?)', (m['ts'], m['usedPct'], 100*m['swapUsed']/m['swapTotal'] if m['swapTotal'] else 0, m['psi'].get('some', {}).get('avg10', 0), m['total'], boot))
-    db.execute('DELETE FROM samples WHERE ts < ?', (m['ts']-7*86400,))
+    if prune_due(m['ts']):
+        db.execute('DELETE FROM samples WHERE ts < ?', (m['ts']-7*86400,))
     db.commit()
 
 def history(db, seconds, now=None):
